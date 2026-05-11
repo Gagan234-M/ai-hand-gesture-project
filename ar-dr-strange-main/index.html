@@ -1,0 +1,638 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Air Draw — Hand Gesture Writing</title>
+
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"></script>
+
+    <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;700;900&display=swap" rel="stylesheet">
+
+    <style>
+        * {
+            box-sizing: border-box;
+            margin: 0;
+            padding: 0;
+        }
+
+        body {
+            overflow: hidden;
+            background: #000;
+            font-family: 'Outfit', Arial, sans-serif;
+        }
+
+        /* ── Video layer (mirrored) ── */
+        video {
+            position: absolute;
+            width: 100vw;
+            height: 100vh;
+            object-fit: cover;
+            transform: scaleX(-1);
+            opacity: 0.55;
+            z-index: 0;
+        }
+
+        /* ── Drawing canvas (mirrored to match video) ── */
+        #drawCanvas {
+            position: absolute;
+            width: 100vw;
+            height: 100vh;
+            transform: scaleX(-1);
+            z-index: 1;
+            pointer-events: none;
+        }
+
+        /* ── Hand-landmark overlay (NOT mirrored – we mirror coords in JS) ── */
+        #landmarkCanvas {
+            position: absolute;
+            width: 100vw;
+            height: 100vh;
+            z-index: 2;
+            pointer-events: none;
+        }
+
+        /* ── HUD ── */
+        #hud {
+            position: absolute;
+            top: 0;
+            left: 0;
+            right: 0;
+            bottom: 0;
+            z-index: 10;
+            pointer-events: none;
+        }
+
+        /* Top bar */
+        #topbar {
+            position: absolute;
+            top: 0;
+            left: 0;
+            right: 0;
+            padding: 14px 24px;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            background: linear-gradient(180deg, rgba(0, 0, 0, .75) 0%, transparent 100%);
+        }
+
+        #title {
+            font-size: 1.4rem;
+            font-weight: 900;
+            letter-spacing: 2px;
+            background: linear-gradient(90deg, #00f5ff, #bf00ff);
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+        }
+
+        #gestureLabel {
+            font-size: 1rem;
+            font-weight: 700;
+            color: #fff;
+            background: rgba(255, 255, 255, .1);
+            border: 1px solid rgba(255, 255, 255, .2);
+            padding: 6px 18px;
+            border-radius: 50px;
+            backdrop-filter: blur(6px);
+            transition: background .3s;
+        }
+
+        /* Side panel */
+        #sidePanel {
+            position: absolute;
+            top: 50%;
+            right: 22px;
+            transform: translateY(-50%);
+            display: flex;
+            flex-direction: column;
+            gap: 10px;
+            align-items: center;
+        }
+
+        .colorDot {
+            width: 34px;
+            height: 34px;
+            border-radius: 50%;
+            border: 3px solid rgba(255, 255, 255, .35);
+            transition: transform .2s, border-color .2s;
+            box-shadow: 0 0 12px rgba(0, 0, 0, .6);
+        }
+
+        .colorDot.active {
+            transform: scale(1.35);
+            border-color: #fff;
+            box-shadow: 0 0 18px currentColor;
+        }
+
+        /* Bottom legend */
+        #legend {
+            position: absolute;
+            bottom: 18px;
+            left: 50%;
+            transform: translateX(-50%);
+            display: flex;
+            gap: 14px;
+            flex-wrap: wrap;
+            justify-content: center;
+        }
+
+        .legendItem {
+            background: rgba(255, 255, 255, .08);
+            border: 1px solid rgba(255, 255, 255, .18);
+            border-radius: 40px;
+            padding: 6px 16px;
+            font-size: .78rem;
+            color: #ccc;
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            backdrop-filter: blur(4px);
+        }
+
+        .legendItem span {
+            font-size: 1.1rem;
+        }
+
+        /* Cursor ring */
+        #cursorRing {
+            position: absolute;
+            width: 24px;
+            height: 24px;
+            border-radius: 50%;
+            border: 3px solid #fff;
+            transform: translate(-50%, -50%);
+            pointer-events: none;
+            z-index: 15;
+            transition: background .15s, width .15s, height .15s;
+            display: none;
+        }
+
+        /* Start screen */
+        #startScreen {
+            position: absolute;
+            inset: 0;
+            z-index: 99;
+            background: linear-gradient(135deg, #0a001a, #001533, #0a001a);
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            gap: 28px;
+        }
+
+        #startScreen h1 {
+            font-size: 3.5rem;
+            font-weight: 900;
+            text-align: center;
+            background: linear-gradient(90deg, #00f5ff, #bf00ff, #ff0099);
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+            letter-spacing: 3px;
+            line-height: 1.1;
+        }
+
+        #startScreen p {
+            color: rgba(255, 255, 255, .55);
+            font-size: 1.05rem;
+            text-align: center;
+            max-width: 480px;
+            line-height: 1.6;
+        }
+
+        #startBtn {
+            pointer-events: all;
+            padding: 16px 48px;
+            font-family: 'Outfit', sans-serif;
+            font-size: 1.1rem;
+            font-weight: 700;
+            letter-spacing: 2px;
+            border: none;
+            border-radius: 50px;
+            background: linear-gradient(90deg, #00f5ff, #bf00ff);
+            color: #fff;
+            cursor: pointer;
+            transition: transform .2s, box-shadow .2s;
+            box-shadow: 0 0 40px rgba(0, 245, 255, .35);
+        }
+
+        #startBtn:hover {
+            transform: scale(1.05);
+            box-shadow: 0 0 60px rgba(0, 245, 255, .55);
+        }
+
+        /* Notification toast */
+        #toast {
+            position: absolute;
+            top: 80px;
+            left: 50%;
+            transform: translateX(-50%);
+            background: rgba(0, 245, 255, .15);
+            border: 1px solid rgba(0, 245, 255, .4);
+            color: #00f5ff;
+            font-size: .9rem;
+            font-weight: 600;
+            padding: 10px 28px;
+            border-radius: 50px;
+            backdrop-filter: blur(8px);
+            z-index: 20;
+            opacity: 0;
+            transition: opacity .4s;
+            pointer-events: none;
+        }
+
+        /* Brush size indicator */
+        #brushInfo {
+            position: absolute;
+            bottom: 70px;
+            right: 22px;
+            color: rgba(255, 255, 255, .6);
+            font-size: .78rem;
+            text-align: center;
+        }
+
+        #brushCircle {
+            width: 30px;
+            height: 30px;
+            border-radius: 50%;
+            background: rgba(255, 255, 255, .15);
+            border: 2px solid rgba(255, 255, 255, .3);
+            margin: 0 auto 4px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+
+        #brushDot {
+            border-radius: 50%;
+            background: #fff;
+            width: 6px;
+            height: 6px;
+        }
+    </style>
+</head>
+
+<body>
+
+    <!-- Camera feed -->
+    <video class="input_video" autoplay playsinline></video>
+
+    <!-- Drawing strokes (mirrored) -->
+    <canvas id="drawCanvas"></canvas>
+
+    <!-- Hand landmarks (un-mirrored overlay) -->
+    <canvas id="landmarkCanvas"></canvas>
+
+    <!-- HUD -->
+    <div id="hud">
+        <div id="topbar">
+            <div id="title">✍ AIR DRAW</div>
+            <div id="gestureLabel">Waiting…</div>
+        </div>
+
+        <!-- Color palette -->
+        <div id="sidePanel"></div>
+
+        <!-- Legend -->
+        <div id="legend">
+            <div class="legendItem"><span>☝</span> Index only → Draw</div>
+            <div class="legendItem"><span>✌</span> Peace → Eraser</div>
+            <div class="legendItem"><span>✊</span> Fist → Clear all</div>
+            <div class="legendItem"><span>🤘</span> Rock → Next color</div>
+            <div class="legendItem"><span>🖐</span> Open hand → Pause</div>
+        </div>
+
+        <!-- Brush info -->
+        <div id="brushInfo">
+            <div id="brushCircle">
+                <div id="brushDot"></div>
+            </div>
+            Brush
+        </div>
+
+        <div id="toast"></div>
+    </div>
+
+    <!-- Cursor ring -->
+    <div id="cursorRing"></div>
+
+    <!-- Start screen -->
+    <div id="startScreen">
+        <h1>AIR DRAW</h1>
+        <p>Write &amp; draw in mid-air using your hand.<br>
+            Point one finger to draw • Peace sign to erase • Fist to clear.</p>
+        <button id="startBtn">🚀 LAUNCH CAMERA</button>
+    </div>
+
+    <script>
+        // ─── Config ───────────────────────────────────────────────────
+        const COLORS = [
+            { name: 'Cyan', hex: '#00f5ff' },
+            { name: 'Violet', hex: '#bf00ff' },
+            { name: 'Hot Pink', hex: '#ff0099' },
+            { name: 'Lime', hex: '#39ff14' },
+            { name: 'Orange', hex: '#ff7700' },
+            { name: 'White', hex: '#ffffff' },
+        ];
+
+        const BRUSH_SIZE = 6;    // normal brush radius (px)
+        const ERASER_SIZE = 28;   // eraser radius (px)
+        const SMOOTH_ALPHA = 0.5;  // lower = smoother trail
+
+        // ─── DOM refs ─────────────────────────────────────────────────
+        const video = document.querySelector('.input_video');
+        const drawCanvas = document.getElementById('drawCanvas');
+        const landCanvas = document.getElementById('landmarkCanvas');
+        const dCtx = drawCanvas.getContext('2d');
+        const lCtx = landCanvas.getContext('2d');
+        const gestureLabel = document.getElementById('gestureLabel');
+        const cursorRing = document.getElementById('cursorRing');
+        const sidePanel = document.getElementById('sidePanel');
+        const toastEl = document.getElementById('toast');
+        const brushDot = document.getElementById('brushDot');
+
+        // ─── State ────────────────────────────────────────────────────
+        let W = window.innerWidth,
+            H = window.innerHeight;
+
+        let currentHands = [];
+        let colorIndex = 0;
+        let drawing = false;
+        let erasing = false;
+        let prevPoint = null;      // smoothed last point
+        let toastTimer = null;
+
+        // ─── Resize ───────────────────────────────────────────────────
+        function resize() {
+            W = window.innerWidth; H = window.innerHeight;
+            drawCanvas.width = W; drawCanvas.height = H;
+            landCanvas.width = W; landCanvas.height = H;
+        }
+        resize();
+        window.addEventListener('resize', resize);
+
+        // ─── Palette UI ───────────────────────────────────────────────
+        function buildPalette() {
+            sidePanel.innerHTML = '';
+            COLORS.forEach((c, i) => {
+                const dot = document.createElement('div');
+                dot.className = 'colorDot' + (i === colorIndex ? ' active' : '');
+                dot.style.background = c.hex;
+                dot.style.color = c.hex;
+                sidePanel.appendChild(dot);
+            });
+        }
+        buildPalette();
+
+        function setColor(i) {
+            colorIndex = (i + COLORS.length) % COLORS.length;
+            buildPalette();
+            showToast('Color: ' + COLORS[colorIndex].name);
+            updateBrushDot();
+        }
+
+        function updateBrushDot() {
+            brushDot.style.background = COLORS[colorIndex].hex;
+            brushDot.style.width = BRUSH_SIZE * 2 + 'px';
+            brushDot.style.height = BRUSH_SIZE * 2 + 'px';
+        }
+        updateBrushDot();
+
+        // ─── Toast ────────────────────────────────────────────────────
+        function showToast(msg) {
+            toastEl.textContent = msg;
+            toastEl.style.opacity = '1';
+            clearTimeout(toastTimer);
+            toastTimer = setTimeout(() => { toastEl.style.opacity = '0'; }, 1800);
+        }
+
+        // ─── Helpers ──────────────────────────────────────────────────
+        function lm(hand, idx) {
+            // Returns canvas coords, mirroring X so it matches the video mirror
+            return {
+                x: (1 - hand[idx].x) * W,
+                y: hand[idx].y * H
+            };
+        }
+
+        function dist(a, b) {
+            return Math.hypot(a.x - b.x, a.y - b.y);
+        }
+
+        function fingerUp(hand, tip, pip) {
+            return hand[tip].y < hand[pip].y;
+        }
+
+        function lerp(a, b, t) { return a + (b - a) * t; }
+
+        // ─── Gesture Detection ────────────────────────────────────────
+        let lastRock = false;  // edge-trigger for color change
+        let lastFist = false;
+
+        function detectGesture(hand) {
+            const thumbOpen = hand[4].x > hand[3].x;   // right hand heuristic
+            const indexUp = fingerUp(hand, 8, 6);
+            const middleUp = fingerUp(hand, 12, 10);
+            const ringUp = fingerUp(hand, 16, 14);
+            const pinkyUp = fingerUp(hand, 20, 18);
+            const upCount = (thumbOpen ? 1 : 0) + (indexUp ? 1 : 0) + (middleUp ? 1 : 0) + (ringUp ? 1 : 0) + (pinkyUp ? 1 : 0);
+
+            // FIST → clear canvas
+            if (upCount <= 1) {
+                if (!lastFist) { clearDraw(); showToast('Canvas cleared! ✨'); }
+                lastFist = true;
+                return 'FIST ✊ — Clear';
+            }
+            lastFist = false;
+
+            // OPEN HAND → pause drawing
+            if (upCount >= 4) {
+                return 'OPEN 🖐 — Pause';
+            }
+
+            // PEACE (index + middle) → eraser
+            if (indexUp && middleUp && !ringUp && !pinkyUp) {
+                return 'PEACE ✌ — Erase';
+            }
+
+            // ROCK (index + pinky) → next color
+            if (indexUp && pinkyUp && !middleUp && !ringUp) {
+                if (!lastRock) { setColor(colorIndex + 1); }
+                lastRock = true;
+                return 'ROCK 🤘 — Color';
+            }
+            lastRock = false;
+
+            // POINT (index only) → draw
+            if (indexUp && !middleUp && !ringUp && !pinkyUp) {
+                return 'DRAW ☝ — Drawing';
+            }
+
+            return 'GESTURE 🤚';
+        }
+
+        // ─── Draw on canvas ───────────────────────────────────────────
+        function clearDraw() {
+            dCtx.clearRect(0, 0, W, H);
+            prevPoint = null;
+        }
+
+        function drawStroke(pt, color, size, isErase) {
+            dCtx.save();
+            if (isErase) {
+                dCtx.globalCompositeOperation = 'destination-out';
+                dCtx.strokeStyle = 'rgba(0,0,0,1)';
+                dCtx.lineWidth = size * 2;
+            } else {
+                dCtx.globalCompositeOperation = 'source-over';
+                dCtx.strokeStyle = color;
+                dCtx.lineWidth = size * 2;
+                dCtx.shadowBlur = size * 3;
+                dCtx.shadowColor = color;
+            }
+            dCtx.lineCap = 'round';
+            dCtx.lineJoin = 'round';
+
+            if (prevPoint) {
+                dCtx.beginPath();
+                dCtx.moveTo(prevPoint.x, prevPoint.y);
+                dCtx.lineTo(pt.x, pt.y);
+                dCtx.stroke();
+            } else {
+                // First dot
+                dCtx.beginPath();
+                dCtx.arc(pt.x, pt.y, isErase ? size : size * 0.8, 0, Math.PI * 2);
+                if (isErase) {
+                    dCtx.fill();
+                } else {
+                    dCtx.fillStyle = color;
+                    dCtx.fill();
+                }
+            }
+            dCtx.restore();
+        }
+
+        // ─── Cursor ring ──────────────────────────────────────────────
+        function updateCursor(pt, isErase, isPaused) {
+            const size = isErase ? ERASER_SIZE : BRUSH_SIZE * 2.5;
+            cursorRing.style.display = 'block';
+            cursorRing.style.left = pt.x + 'px';
+            cursorRing.style.top = pt.y + 'px';
+            cursorRing.style.width = size + 'px';
+            cursorRing.style.height = size + 'px';
+            cursorRing.style.borderColor = isPaused ? 'rgba(255,255,255,.3)' : (isErase ? '#ff3366' : COLORS[colorIndex].hex);
+            cursorRing.style.background = isErase ? 'rgba(255,51,102,.15)' : 'transparent';
+            // Mirror cursor X to match landmark canvas (which is not mirrored)
+            // Cursor sits on top of landmarkCanvas (not mirrored), so coords are raw W-x
+        }
+
+        // ─── Main per-frame logic ─────────────────────────────────────
+        function processHands() {
+            lCtx.clearRect(0, 0, W, H);
+
+            if (!currentHands.length) {
+                gestureLabel.textContent = 'No hand detected 👋';
+                cursorRing.style.display = 'none';
+                prevPoint = null;
+                return;
+            }
+
+            // Only process first hand for drawing
+            const hand = currentHands[0];
+            const gesture = detectGesture(hand);
+            gestureLabel.textContent = gesture;
+
+            const indexTip = lm(hand, 8);   // mirrored coords
+
+            // Decide mode
+            const isPause = gesture.startsWith('OPEN');
+            const isFist = gesture.startsWith('FIST');
+            const isErase = gesture.startsWith('PEACE');
+            const isDraw = gesture.startsWith('DRAW');
+
+            // Update cursor (show on landmarkCanvas side, so raw screen coords)
+            const rawPt = { x: (1 - hand[8].x) * W, y: hand[8].y * H };
+            updateCursor(rawPt, isErase, isPause || isFist);
+
+            if (isPause || isFist) {
+                prevPoint = null;
+            } else if (isDraw || isErase) {
+                // Smooth the point
+                const sp = prevPoint
+                    ? {
+                        x: lerp(prevPoint.x, indexTip.x, SMOOTH_ALPHA),
+                        y: lerp(prevPoint.y, indexTip.y, SMOOTH_ALPHA)
+                    }
+                    : indexTip;
+
+                drawStroke(
+                    sp,
+                    COLORS[colorIndex].hex,
+                    isErase ? ERASER_SIZE : BRUSH_SIZE,
+                    isErase
+                );
+                prevPoint = sp;
+            } else {
+                prevPoint = null;
+            }
+
+            // Draw hand skeleton on landmark canvas
+            drawConnectors(lCtx, hand, HAND_CONNECTIONS, { color: 'rgba(0,245,255,.45)', lineWidth: 2 });
+            drawLandmarks(lCtx, hand, { color: 'rgba(191,0,255,.7)', lineWidth: 1, radius: 3 });
+
+            // Highlight index fingertip
+            lCtx.save();
+            lCtx.beginPath();
+            lCtx.arc(rawPt.x, rawPt.y, 7, 0, Math.PI * 2);
+            lCtx.fillStyle = isDraw ? COLORS[colorIndex].hex : isErase ? '#ff3366' : 'rgba(255,255,255,.5)';
+            lCtx.shadowBlur = 15;
+            lCtx.shadowColor = lCtx.fillStyle;
+            lCtx.fill();
+            lCtx.restore();
+        }
+
+        // ─── Render loop ──────────────────────────────────────────────
+        function render() {
+            requestAnimationFrame(render);
+            processHands();
+        }
+
+        // ─── MediaPipe init ───────────────────────────────────────────
+        function initMediaPipe() {
+            const hands = new Hands({
+                locateFile: f => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${f}`
+            });
+
+            hands.setOptions({
+                maxNumHands: 1,
+                modelComplexity: 1,
+                minDetectionConfidence: 0.75,
+                minTrackingConfidence: 0.75
+            });
+
+            hands.onResults(results => {
+                currentHands = results.multiHandLandmarks || [];
+            });
+
+            const camera = new Camera(video, {
+                onFrame: async () => { await hands.send({ image: video }); },
+                width: 1280,
+                height: 720
+            });
+
+            camera.start();
+            render();
+        }
+
+        // ─── Start button ─────────────────────────────────────────────
+        document.getElementById('startBtn').addEventListener('click', () => {
+            document.getElementById('startScreen').style.display = 'none';
+            initMediaPipe();
+            showToast('Point one finger to start drawing! ☝');
+        });
+    </script>
+</body>
+
+</html>
